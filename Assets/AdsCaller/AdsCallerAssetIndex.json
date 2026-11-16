@@ -627,6 +627,14 @@
     {
       "path": "Assets/AdsCaller/Hierarchy-Menu.md",
       "guid": "082e1cd07f13596e9799ccc32311972c"
+    },
+    {
+      "path": "Assets/AdsCaller/SalonAds/Scripts/Core/AdsCallerSalon.AppOpen.cs",
+      "guid": "30956240ab3e4689b85213b2efbfa7c0"
+    },
+    {
+      "path": "Assets/AdsCaller/SalonAds/Scripts/Editor/AdsConfigurationEditor.cs",
+      "guid": "574e18d08ff34edf90a2bafb64245164"
     }
   ]
 }

@@ -42,6 +42,14 @@ public class SalonInterstitialAd : MonoBehaviour
     private CancellationTokenSource _presentationCts;
     private bool _videoFailed;
 
+    private Action appOpenClicked;
+    private Action appOpenClosed;
+    public void ConfigureAppOpen(Action clicked, Action closed)
+    {
+        appOpenClicked = clicked;
+        appOpenClosed = closed;
+    }
+
     private void Awake()
     {
         _closeControl = new SalonAdCloseControl(transform, closeButton);
@@ -107,6 +115,7 @@ public class SalonInterstitialAd : MonoBehaviour
             Time.timeScale = 1f;
             AudioListener.volume = 1f;
         }
+        appOpenClosed?.Invoke();
     }
 
     private void OnDestroy()
@@ -243,6 +252,7 @@ public class SalonInterstitialAd : MonoBehaviour
 
     private void OnInterstitialClicked()
     {
+        if (appOpenClicked != null) { appOpenClicked(); return; }
         AdsCallerSalon instance = AdsCallerSalon.Instance;
         if (instance != null)
         {
@@ -256,7 +266,7 @@ public class SalonInterstitialAd : MonoBehaviour
         if (_closeControl.HandleArrowClick(OnInterstitialClicked)) return;
 
         gameObject.SetActive(false);
-        AdsCallerSalon.Instance?.OnInterstitialClosed?.Invoke();
+        if (appOpenClosed == null) AdsCallerSalon.Instance?.OnInterstitialClosed?.Invoke();
     }
 
     private CancellationToken BeginPresentation(bool startCloseTimer)

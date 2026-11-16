@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Networking;
 using Newtonsoft.Json;
@@ -86,7 +88,7 @@ public class CatalogLoader : MonoBehaviour
 
     #region Initialization
 
-    private async void Awake()
+    private void Awake()
     {
         if (Instance == null)
         {
@@ -103,25 +105,129 @@ public class CatalogLoader : MonoBehaviour
                 AdsCallerSalon.Instance.CheckAndInitialize();
             }
 
-            // Trap the async void execution so silent crashes become visible
-            try
-            {
-                await LoadCatalogAsync();
-            }
-            catch (Exception e)
-            {
-                Logger.Error($"[CatalogLoader] Fatal crash during LoadCatalogAsync: {e.Message}\n{e.StackTrace}");
-            }
-            finally
-            {
-                IsRemoteLoadComplete = true;
-                Logger.Note("[CatalogLoader] Remote catalog loading finished.");
-            }
+            lastReachability = Application.internetReachability;
+            BeginRemoteLoad();
         }
         else
         {
             Destroy(gameObject);
         }
+    }
+
+    // Recovery belongs to this persistent loader; it never replays a successful catalog.
+    private bool remoteLoadInProgress;
+    private bool remoteCatalogApplied;
+    private bool loaderDestroyed;
+    private readonly CancellationTokenSource cacheLifetime = new CancellationTokenSource();
+    private bool retryOnCompletion;
+    private int remoteFailures;
+    private float nextRemoteRetry;
+    private NetworkReachability lastReachability;
+    private readonly HashSet<CatalogRequest> ownedRequests = new HashSet<CatalogRequest>();
+
+    private sealed class CatalogRequest : IDisposable
+    {
+        public readonly UnityWebRequest Request;
+        private readonly CatalogLoader owner;
+        private bool disposed;
+        public CatalogRequest(CatalogLoader owner, UnityWebRequest request)
+        {
+            this.owner = owner;
+            Request = request;
+            owner.ownedRequests.Add(this);
+        }
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            owner.ownedRequests.Remove(this);
+            Request.Dispose();
+        }
+    }
+
+    private CatalogRequest OwnRequest(UnityWebRequest request) => new CatalogRequest(this, request);
+
+    private bool HasRemoteURLs => !string.IsNullOrWhiteSpace(sheet1CrossPromoURL) &&
+                                  !string.IsNullOrWhiteSpace(sheet2GameDataURL);
+
+    private void Update()
+    {
+        if (!remoteCatalogApplied && !loaderDestroyed)
+            CheckRemoteRecovery(Application.internetReachability, Time.realtimeSinceStartup);
+    }
+
+    private void CheckRemoteRecovery(NetworkReachability reachability, float now)
+    {
+        if (Instance != this || loaderDestroyed || remoteCatalogApplied || !HasRemoteURLs) return;
+        bool reconnected = lastReachability == NetworkReachability.NotReachable &&
+                           reachability != NetworkReachability.NotReachable;
+        lastReachability = reachability;
+        if (reconnected)
+        {
+            nextRemoteRetry = now;
+            retryOnCompletion = remoteLoadInProgress;
+        }
+        if (!remoteLoadInProgress && reachability != NetworkReachability.NotReachable && now >= nextRemoteRetry)
+            BeginRemoteLoad();
+    }
+
+    private void OnApplicationPause(bool paused)
+    {
+        if (!paused && !remoteCatalogApplied) nextRemoteRetry = 0;
+    }
+
+    private void OnApplicationFocus(bool focused)
+    {
+        if (focused && !remoteCatalogApplied) nextRemoteRetry = 0;
+    }
+
+    private void FinishRemoteLoad()
+    {
+        remoteLoadInProgress = false;
+        // Preserve the existing contract: the FIRST attempt has finished, even if fallback was used.
+        IsRemoteLoadComplete = true;
+        if (loaderDestroyed) return;
+        if (!remoteCatalogApplied)
+        {
+            remoteFailures = Math.Min(remoteFailures + 1, 5);
+            nextRemoteRetry = retryOnCompletion ? 0 : Time.realtimeSinceStartup +
+                Mathf.Min(30f, 2f * Mathf.Pow(2f, remoteFailures - 1));
+        }
+        retryOnCompletion = false;
+        Logger.Note("[CatalogLoader] Remote catalog loading finished.");
+    }
+
+    private void DisposeCatalogRequests()
+    {
+        // Disposing may resume an await synchronously, so iterate a stable copy.
+        foreach (var request in ownedRequests.ToArray()) request.Dispose();
+    }
+
+    private void OnDestroy()
+    {
+        loaderDestroyed = true;
+        cacheLifetime.Cancel();
+        cacheLifetime.Dispose();
+        DisposeCatalogRequests();
+        if (Instance == this) Instance = null;
+    }
+
+    private void BeginRemoteLoad()
+    {
+        if (loaderDestroyed || remoteLoadInProgress || remoteCatalogApplied || !isActiveAndEnabled) return;
+        if (!HasRemoteURLs) { IsRemoteLoadComplete = true; return; }
+        remoteLoadInProgress = true;
+        RunRemoteLoadAsync();
+    }
+
+    private async void RunRemoteLoadAsync()
+    {
+        try { await LoadCatalogAsync(); }
+        catch (Exception e)
+        {
+            if (!loaderDestroyed) Logger.Error($"[CatalogLoader] Unexpected remote catalog failure: {e.Message}\n{e.StackTrace}");
+        }
+        finally { FinishRemoteLoad(); }
     }
 
     #endregion
@@ -133,9 +239,11 @@ public class CatalogLoader : MonoBehaviour
     /// </summary>
     private async Awaitable LoadCatalogAsync()
     {
-        using UnityWebRequest request1 = UnityWebRequest.Get(sheet1CrossPromoURL);
+        using var request1Owner = OwnRequest(UnityWebRequest.Get(sheet1CrossPromoURL));
+        UnityWebRequest request1 = request1Owner.Request;
         request1.timeout = 30;
         await request1.SendWebRequest();
+        if (loaderDestroyed) return;
 
         Dictionary<string, List<string>> crossPromoMap = new Dictionary<string, List<string>>();
 
@@ -156,9 +264,11 @@ public class CatalogLoader : MonoBehaviour
             Logger.Warn("Failed to download cross-promo mapping (Sheet 1). Proceeding with fallback.");
         }
 
-        using UnityWebRequest request2 = UnityWebRequest.Get(sheet2GameDataURL);
+        using var request2Owner = OwnRequest(UnityWebRequest.Get(sheet2GameDataURL));
+        UnityWebRequest request2 = request2Owner.Request;
         request2.timeout = 30;
         await request2.SendWebRequest();
+        if (loaderDestroyed) return;
 
         List<RemoteGameEntry> sheet2Entries = new List<RemoteGameEntry>();
 
@@ -182,7 +292,7 @@ public class CatalogLoader : MonoBehaviour
 
         Logger.Note("Filtering remote entries based on current package identifier.");
 
-        if (sheet2Entries.Count > 0)
+        if (sheet2Entries != null && sheet2Entries.Count > 0)
         {
             string currentPackage = Application.identifier;
             Logger.Note($"Current package identifier: {currentPackage}");
@@ -349,10 +459,15 @@ public class CatalogLoader : MonoBehaviour
                     await task;
                 }
 
-                // 1. Apply the catalog and initialize IMMEDIATELY after images are done
-                runtimeCatalog = new List<GameAdEntry>(tempRemoteCatalog);
+                if (loaderDestroyed) return;
 
-                CleanupOrphanedMedia();
+                // Keep fallback visible during housekeeping, then publish and initialize together.
+                await CleanupOrphanedMedia();
+                if (loaderDestroyed) return;
+                // Publish and commit success after the asynchronous boundary. If the
+                // 2022 coroutine is stopped by deactivation, recovery can retry.
+                runtimeCatalog = new List<GameAdEntry>(tempRemoteCatalog);
+                remoteCatalogApplied = true;
 
                 if (AdsCallerSalon.Instance != null)
                 {
@@ -390,6 +505,7 @@ public class CatalogLoader : MonoBehaviour
             {
                 foreach (var url in entry.remoteInterstitialVideoURLs)
                 {
+                    if (loaderDestroyed) return;
                     await VideoCacher.GetOrDownloadVideoAsync(url, entry.gamePackageName, "inter");
                 }
             }
@@ -398,6 +514,7 @@ public class CatalogLoader : MonoBehaviour
             {
                 foreach (var url in entry.remoteRewardedVideoURLs)
                 {
+                    if (loaderDestroyed) return;
                     await VideoCacher.GetOrDownloadVideoAsync(url, entry.gamePackageName, "rewarded");
                 }
             }
@@ -454,6 +571,7 @@ public class CatalogLoader : MonoBehaviour
         string[] split = urls.Split(',');
         for (int i = 0; i < split.Length; i++)
         {
+            if (loaderDestroyed) return;
             string url = split[i].Trim();
             if (string.IsNullOrEmpty(url)) continue;
 
@@ -484,40 +602,106 @@ public class CatalogLoader : MonoBehaviour
             }
             if (texture == null)
             {
-                texture = await LoadImageTextureAsync(url);
+                texture = await LoadImageTextureAsync(url, filePath);
                 if (texture == null) continue;
-                try
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(filePath));
-                    File.WriteAllBytes(filePath, texture.EncodeToPNG());
-                }
-                catch (Exception e)
-                {
-                    Logger.Warn($"Failed to save local texture cache to disk: {e.Message}");
-                }
             }
 
             targetList.Add(Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.5f)));
         }
     }
 
-    private async Awaitable<Texture2D> LoadImageTextureAsync(string url)
+    private async Awaitable<Texture2D> LoadImageTextureAsync(string url, string cachePath = null)
     {
+        if (loaderDestroyed) return null;
         try
         {
-            using (UnityWebRequest request = UnityWebRequestTexture.GetTexture(url))
+            using (var requestOwner = OwnRequest(UnityWebRequestTexture.GetTexture(url)))
             {
+                UnityWebRequest request = requestOwner.Request;
                 request.timeout = ImageRequestTimeoutSeconds;
                 await request.SendWebRequest();
-                return ReadImageTexture(request, url);
+                if (loaderDestroyed) return null;
+                Texture2D texture = ReadImageTexture(request, url);
+                if (texture != null && cachePath != null)
+                {
+                    byte[] data = ReadCacheData(request);
+                    if (data != null && data.Length > 0)
+                        await RunCacheWork(notes => WriteImageCache(data, cachePath));
+                    if (loaderDestroyed)
+                    {
+                        Destroy(texture);
+                        return null;
+                    }
+                }
+                return texture;
             }
         }
         catch (Exception e)
         {
             // Awaiting a failed request can throw. Isolate that failure to this image.
-            Logger.Warn($"Image request failed ({url}): {e.Message}");
+            if (!loaderDestroyed) Logger.Warn($"Image request failed ({url}): {e.Message}");
             return null;
         }
+    }
+
+    // Copy request-owned bytes on the main thread before a worker can outlive
+    // the request. Workers receive managed data only, never Unity objects.
+    private static byte[] ReadCacheData(UnityWebRequest request)
+    {
+        try { return request.downloadHandler.data; }
+        catch (Exception e)
+        {
+            Logger.Warn($"Failed to read image cache data: {e.Message}");
+            return null;
+        }
+    }
+
+    private static void WriteImageCache(byte[] data, string filePath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(filePath));
+        File.WriteAllBytes(filePath, data);
+    }
+
+    private sealed class CacheWorkResult
+    {
+        public readonly List<string> Notes = new List<string>();
+        public string Warning;
+    }
+
+    private static CacheWorkResult ExecuteCacheWork(Action<List<string>> work, CancellationToken token)
+    {
+        var result = new CacheWorkResult();
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            work(result.Notes);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { result.Warning = $"[CatalogLoader] Cache I/O failed: {e.Message}"; }
+        return result;
+    }
+
+    private void ReportCacheWork(CacheWorkResult result)
+    {
+        if (loaderDestroyed) return;
+        foreach (string note in result.Notes) Logger.Note(note);
+        if (result.Warning != null) Logger.Warn(result.Warning);
+    }
+
+    private async Awaitable RunCacheWork(Action<List<string>> work)
+    {
+        CancellationToken token = cacheLifetime.Token;
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Browser players without managed threads retain the existing I/O path.
+        await Awaitable.MainThreadAsync();
+        ReportCacheWork(ExecuteCacheWork(work, token));
+#else
+        CacheWorkResult result;
+        await Awaitable.BackgroundThreadAsync();
+        try { result = ExecuteCacheWork(work, token); }
+        finally { await Awaitable.MainThreadAsync(); }
+        ReportCacheWork(result);
+#endif
     }
 
     private static Texture2D ReadImageTexture(UnityWebRequest request, string url)
@@ -541,88 +725,76 @@ public class CatalogLoader : MonoBehaviour
     /// Scans the local device storage and deletes cached images and videos for games 
     /// that are no longer in the active remote catalog or the default local catalog.
     /// </summary>
-    private void CleanupOrphanedMedia()
+    private async Awaitable CleanupOrphanedMedia()
     {
-        try
+        Action<List<string>> work = CaptureCleanupWork();
+        await RunCacheWork(work);
+    }
+
+    private Action<List<string>> CaptureCleanupWork()
+    {
+        // Snapshot Unity-owned state before switching threads. The worker never
+        // reads a ScriptableObject, runtime catalog, Application property or logger.
+        string root = Application.persistentDataPath;
+        CancellationToken token = cacheLifetime.Token;
+        var safeGameIds = new HashSet<string>();
+        AddSafeCacheIds(tempRemoteCatalog, safeGameIds);
+        if (localCatalog != null) AddSafeCacheIds(localCatalog.gameEntries, safeGameIds);
+        return notes => CleanupCachedMedia(root, safeGameIds, notes, token);
+    }
+
+    private static void AddSafeCacheIds(List<GameAdEntry> catalog, HashSet<string> safeGameIds)
+    {
+        if (catalog == null) return;
+        foreach (var entry in catalog)
         {
-            // 1. Build a HashSet of all SAFE game identifiers (Remote + Local)
-            // HashSets are extremely fast for "Contains" lookups.
-            HashSet<string> safeGameIds = new HashSet<string>();
+            if (!string.IsNullOrEmpty(entry.gameName))
+                safeGameIds.Add(string.Join("_", entry.gameName.Split(Path.GetInvalidFileNameChars())));
+            if (!string.IsNullOrEmpty(entry.gamePackageName))
+                safeGameIds.Add(string.Join("_", entry.gamePackageName.Split(Path.GetInvalidFileNameChars())).Replace(" ", ""));
+        }
+    }
 
-            // Add live runtime (remote) games to the safe list
-            if (runtimeCatalog != null)
+    private static void CleanupCachedMedia(string root, HashSet<string> safeGameIds,
+        List<string> notes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string adCachePath = Path.Combine(root, "AdCache");
+        if (Directory.Exists(adCachePath))
+        {
+            foreach (string folderPath in Directory.GetDirectories(adCachePath))
             {
-                foreach (var entry in runtimeCatalog)
+                token.ThrowIfCancellationRequested();
+                string folderName = new DirectoryInfo(folderPath).Name;
+                if (!safeGameIds.Contains(folderName))
                 {
-                    // For Images (uses Game Name)
-                    if (!string.IsNullOrEmpty(entry.gameName))
-                        safeGameIds.Add(string.Join("_", entry.gameName.Split(Path.GetInvalidFileNameChars())));
-
-                    // For Videos (uses Package Name)
-                    if (!string.IsNullOrEmpty(entry.gamePackageName))
-                        safeGameIds.Add(string.Join("_", entry.gamePackageName.Split(Path.GetInvalidFileNameChars())).Replace(" ", ""));
-                }
-            }
-
-            // Add local (default) games to ensure they are NEVER deleted
-            if (localCatalog != null && localCatalog.gameEntries != null)
-            {
-                foreach (var entry in localCatalog.gameEntries)
-                {
-                    if (!string.IsNullOrEmpty(entry.gameName))
-                        safeGameIds.Add(string.Join("_", entry.gameName.Split(Path.GetInvalidFileNameChars())));
-
-                    if (!string.IsNullOrEmpty(entry.gamePackageName))
-                        safeGameIds.Add(string.Join("_", entry.gamePackageName.Split(Path.GetInvalidFileNameChars())).Replace(" ", ""));
-                }
-            }
-
-            // 2. CLEANUP IMAGES (Stored in the "AdCache" folder)
-            string adCachePath = Path.Combine(Application.persistentDataPath, "AdCache");
-            if (Directory.Exists(adCachePath))
-            {
-                string[] cachedGameFolders = Directory.GetDirectories(adCachePath);
-                foreach (string folderPath in cachedGameFolders)
-                {
-                    string folderName = new DirectoryInfo(folderPath).Name;
-
-                    // If the folder name isn't in our active Google Sheet OR our Local Backup...
-                    if (!safeGameIds.Contains(folderName))
-                    {
-                        Logger.Note($"[Garbage Collection] Deleting orphaned image folder: {folderName}");
-                        Directory.Delete(folderPath, true); // true = recursive delete (deletes all files inside)
-                    }
-                }
-            }
-
-            // 3. CLEANUP VIDEOS (Stored in persistentDataPath directly)
-            // VideoCacher saves videos as {PackageName}_{adType}_{UrlHash}.mp4
-            string[] allMp4Files = Directory.GetFiles(Application.persistentDataPath, "*.mp4");
-            foreach (string filePath in allMp4Files)
-            {
-                string fileName = Path.GetFileName(filePath);
-                bool isSafe = false;
-
-                foreach (string safeId in safeGameIds)
-                {
-                    // The separator prevents package "com.game" from accidentally matching "com.game.two".
-                    if (fileName.StartsWith(safeId + "_", StringComparison.Ordinal))
-                    {
-                        isSafe = true;
-                        break;
-                    }
-                }
-
-                if (!isSafe)
-                {
-                    Logger.Note($"[Garbage Collection] Deleting orphaned video: {fileName}");
-                    File.Delete(filePath);
+                    // Enumerated immediate children only; keep deletion inside AdCache.
+                    if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(folderPath)),
+                        Path.GetFullPath(adCachePath), StringComparison.OrdinalIgnoreCase)) continue;
+                    Directory.Delete(folderPath, true);
+                    notes.Add($"[Garbage Collection] Deleting orphaned image folder: {folderName}");
                 }
             }
         }
-        catch (Exception e)
+
+        foreach (string filePath in Directory.GetFiles(root, "*.mp4"))
         {
-            Logger.Warn($"[Garbage Collection] Error during cleanup: {e.Message}");
+            token.ThrowIfCancellationRequested();
+            string fileName = Path.GetFileName(filePath);
+            bool isSafe = false;
+            foreach (string safeId in safeGameIds)
+            {
+                if (fileName.StartsWith(safeId + "_", StringComparison.Ordinal))
+                {
+                    isSafe = true;
+                    break;
+                }
+            }
+            if (!isSafe)
+            {
+                File.Delete(filePath);
+                notes.Add($"[Garbage Collection] Deleting orphaned video: {fileName}");
+            }
         }
     }
     #endregion

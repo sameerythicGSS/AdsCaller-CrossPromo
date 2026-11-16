@@ -12,13 +12,35 @@ public class AdUIFactory : MonoBehaviour
     private AsyncOperationHandle<GameObject> largeBannerHandle;
     private AsyncOperationHandle<GameObject> interstitialHandle;
     private AsyncOperationHandle<GameObject> rewardedHandle;
+    private string interstitialKey;
+    private string rewardedKey;
     #endregion
+
+    // Queue independent asset loads together; instances are still created in the
+    // existing order by AdsCallerSalon. Keep every handle owned by this factory.
+    internal void PreloadAdPrefabs()
+    {
+        if (!bannerHandle.IsValid()) bannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_Banner");
+        LoadOrReuse(ref interstitialHandle, ref interstitialKey,
+            Screen.width > Screen.height ? "SalonAds_Interstitial_landscape" : "SalonAds_Interstitial");
+        LoadOrReuse(ref rewardedHandle, ref rewardedKey,
+            Screen.width > Screen.height ? "SalonAds_Rewarded_landscape" : "SalonAds_Rewarded");
+        if (!largeBannerHandle.IsValid()) largeBannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_LargeBanner");
+    }
+
+    private static void LoadOrReuse(ref AsyncOperationHandle<GameObject> handle, ref string loadedKey, string key)
+    {
+        if (handle.IsValid() && loadedKey == key) return;
+        if (handle.IsValid()) Addressables.Release(handle);
+        loadedKey = key;
+        handle = Addressables.LoadAssetAsync<GameObject>(key);
+    }
 
     #region Factory Methods
 
     public async Awaitable<SalonBannerAd> CreateBannerAsync(Transform parent)
     {
-        bannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_Banner");
+        if (!bannerHandle.IsValid()) bannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_Banner");
         GameObject prefab = await bannerHandle.Task;
 
         if (prefab == null) return null;
@@ -31,7 +53,7 @@ public class AdUIFactory : MonoBehaviour
     public async Awaitable<SalonInterstitialAd> CreateInterstitialAsync(Transform parent)
     {
         string key = Screen.width > Screen.height ? "SalonAds_Interstitial_landscape" : "SalonAds_Interstitial";
-        interstitialHandle = Addressables.LoadAssetAsync<GameObject>(key);
+        LoadOrReuse(ref interstitialHandle, ref interstitialKey, key);
         GameObject prefab = await interstitialHandle.Task;
 
         if (prefab == null) return null;
@@ -44,7 +66,7 @@ public class AdUIFactory : MonoBehaviour
     public async Awaitable<OutSalonRewardedAd> CreateRewardedAsync(Transform parent)
     {
         string key = Screen.width > Screen.height ? "SalonAds_Rewarded_landscape" : "SalonAds_Rewarded";
-        rewardedHandle = Addressables.LoadAssetAsync<GameObject>(key);
+        LoadOrReuse(ref rewardedHandle, ref rewardedKey, key);
         GameObject prefab = await rewardedHandle.Task;
 
         if (prefab == null) return null;
@@ -56,7 +78,7 @@ public class AdUIFactory : MonoBehaviour
 
     public async Awaitable<SalonLargeBannerAd> CreateLargeBannerAsync(Transform parent)
     {
-        largeBannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_LargeBanner");
+        if (!largeBannerHandle.IsValid()) largeBannerHandle = Addressables.LoadAssetAsync<GameObject>("SalonAds_LargeBanner");
         GameObject prefab = await largeBannerHandle.Task;
 
         if (prefab == null) return null;

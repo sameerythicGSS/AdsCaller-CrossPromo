@@ -8,7 +8,7 @@ using UnityEngine;
 /// Handles dynamic Addressable loading, cycling routines, and runtime analytics tracking.
 /// </summary>
 [RequireComponent(typeof(AdUIFactory))]
-public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsProvider, IAdsAvailabilityProvider, IResultOutAdsProvider, IManagedFullscreenProvider, IRewardedUnavailableFeedback
+public partial class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IAppOpenAdsProvider, IPositionedOutAdsProvider, IAdsAvailabilityProvider, IResultOutAdsProvider, IManagedFullscreenProvider, IRewardedUnavailableFeedback
 {
     private AdsShowSession fullscreenSession;
 
@@ -180,6 +180,7 @@ public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsP
 
     private void OnDisable()
     {
+        CloseAppOpen(AdShowResult.Disabled, "CrossPromo provider disabled");
         AdsProviderRegistry.Unregister(AdsProviderKind.CrossPromo, this);
 
         OnBannerClicked -= HandleBannerClicked;
@@ -230,6 +231,7 @@ public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsP
     /// </summary>
     private async Awaitable LoadAdPrefabsAsync()
     {
+        uiFactory.PreloadAdPrefabs();
         try
         {
             bannerAdUI = await uiFactory.CreateBannerAsync(transform);
@@ -815,6 +817,7 @@ public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsP
 
     public AdAvailability GetAvailability(OutAdFormat format)
     {
+        if (format == OutAdFormat.AppOpen) return GetAppOpenAvailability();
         if (config == null) return new AdAvailability(format, AdAvailabilityState.ProviderUnavailable, "AdsConfiguration is missing");
         if (!config.canInitialize) return new AdAvailability(format, AdAvailabilityState.Disabled, "CrossPromo initialization is disabled");
         if ((format == OutAdFormat.Banner && !config.canShowBanner) ||
@@ -847,6 +850,7 @@ public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsP
         AvailabilityChanged?.Invoke(GetAvailability(OutAdFormat.LargeBanner));
         AvailabilityChanged?.Invoke(GetAvailability(OutAdFormat.Interstitial));
         AvailabilityChanged?.Invoke(GetAvailability(OutAdFormat.Rewarded));
+        AvailabilityChanged?.Invoke(GetAvailability(OutAdFormat.AppOpen));
     }
     #endregion
 
@@ -925,6 +929,7 @@ public class AdsCallerSalon : MonoBehaviour, IOutAdsProvider, IPositionedOutAdsP
     {
         if (runtimeCatalog == null || index < 0 || index >= runtimeCatalog.Count) return;
 
+        suppressNextAppOpenResume = true;
         GameAdEntry entry = runtimeCatalog[index];
         string gameName = entry.gameName.ToLower().Trim().Replace(" ", "_");
         string package = entry.gamePackageName;
