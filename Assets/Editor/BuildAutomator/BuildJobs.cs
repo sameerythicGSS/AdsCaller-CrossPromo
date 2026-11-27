@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -81,7 +82,7 @@ namespace OutBuild
             return errors;
         }
 
-        public static BuildRecord Build(BuildPreset preset, string version, int code, bool autoRunDesktop, string outputOverride = null, string[] copyFolders = null)
+        public static BuildRecord Build(BuildPreset preset, string version, int code, bool autoRunDesktop, string outputOverride = null, string[] copyFolders = null, bool copyWebBuildAsZip = false)
         {
             if (Busy || BuildPipeline.isBuildingPlayer) throw new BuildFailedException("Another build is in progress.");
             string recovery = BuildRecovery.Recover();
@@ -174,13 +175,23 @@ namespace OutBuild
                 }
                 if (succeeded)
                 {
+                    Lazy<string> uploadZip = null;
+                    if (Target == BuildTarget.WebGL && copyWebBuildAsZip && copyRoots.Length > 0)
+                    {
+                        uploadZip = new Lazy<string>(() => {
+                            string zip = Path.Combine(BuildRecovery.Stage(journal), Path.GetFileName(record.path) + ".zip");
+                            WebArtifacts.ExportZip(record.path, zip, CancellationToken.None);
+                            return zip;
+                        });
+                    }
                     foreach (string destination in copyRoots)
                     {
                         try
                         {
                             EditorUtility.DisplayProgressBar("Build Automator", "Copying build to " + destination, 0.95f);
-                            BuildStorage.CopyPublishedBuild(record.path, destination);
-                            record.copiedLocations.Add(Path.Combine(destination, Path.GetFileName(record.path)));
+                            string copyArtifact = uploadZip?.Value ?? record.path;
+                            BuildStorage.CopyPublishedBuild(copyArtifact, destination);
+                            record.copiedLocations.Add(Path.Combine(destination, Path.GetFileName(copyArtifact)));
                         }
                         catch (Exception e)
                         {

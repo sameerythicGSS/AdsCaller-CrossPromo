@@ -480,7 +480,7 @@ namespace OutBuild
             try { BuildStorage.Write(BuildStorage.PresetPath, presets); }
             catch (Exception e) { SetMessage(e.Message, MessageType.Error); }
         }
-        internal void QueueBuild(bool run)
+        internal void QueueBuild(bool run, bool copyWebBuildAsZip = false)
         {
             // Snapshot user intent before preempting discovery or waiting for the next Editor tick.
             var preset = JsonUtility.FromJson<BuildPreset>(JsonUtility.ToJson(Preset));
@@ -510,7 +510,7 @@ namespace OutBuild
                 SaveLocal();
                 SetMessage("Building. Unity controls build progress.", MessageType.Info);
                 BuildRecord record;
-                try { record = BuildJobs.Build(preset, requestedVersion, requestedCode, run && requestedTarget != BuildTarget.Android, output, copyFolders); }
+                try { record = BuildJobs.Build(preset, requestedVersion, requestedCode, run && requestedTarget != BuildTarget.Android, output, copyFolders, copyWebBuildAsZip); }
                 finally { LoadLocal(); ReadVersion(); }
                 if (record.result != "Succeeded") throw new InvalidOperationException("Build " + record.result + ". Settings were restored. See Unity Console.");
                 SetMessage("Build succeeded: " + record.path + (run && !record.IsApk ? "\n" + record.deployment : "") +

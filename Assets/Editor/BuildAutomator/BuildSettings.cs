@@ -17,6 +17,7 @@ namespace OutBuild
         public string outputFolder = "Builds";
         public string namingTemplate = "{package}_v{version}_{code}";
         public WebBuildSettings web = new WebBuildSettings();
+        public bool copyWebBuildAsZip;
     }
 
     [Serializable]

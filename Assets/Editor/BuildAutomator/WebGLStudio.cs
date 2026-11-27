@@ -121,6 +121,7 @@ namespace OutBuild
             catch (Exception e) { Notice(card, e.Message); }
             if (Controller.Preset.overrideMachineOutput) Notice(card, "This preset uses a project output override. Change it in More settings below.");
             Text(card, "Copy destinations (shared): copies only the main build artifact. Manifests and automator helper files stay at the primary location.", "muted");
+            Toggle(card, "Copy upload ZIP to destinations", Controller.Preset.copyWebBuildAsZip, value => { Controller.Preset.copyWebBuildAsZip = value; Save(); });
             foreach (string destination in Controller.machine.additionalOutputFolders)
             {
                 string saved = destination;
@@ -178,8 +179,8 @@ namespace OutBuild
             card = Card(parent, "Ready to build", BuildJobs.Scenes().Length + " enabled scenes from the active scene list / Build Profile.");
             readiness = Text(card, "", "muted");
             var actions = Box(card, "row");
-            build = Action(actions, "Build WebGL", () => Controller.QueueBuild(false)); build.AddToClassList("primary");
-            buildPreview = Action(actions, "Build & Preview", () => Controller.QueueBuild(true));
+            build = Action(actions, "Build WebGL", () => Controller.QueueBuild(false, Controller.Preset.copyWebBuildAsZip)); build.AddToClassList("primary");
+            buildPreview = Action(actions, "Build & Preview", () => Controller.QueueBuild(true, Controller.Preset.copyWebBuildAsZip));
             Text(card, "Successful builds publish atomically. Temporary WebGL settings are restored even after interruption.", "muted");
         }
         private void DrawArtifact(VisualElement parent)

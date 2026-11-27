@@ -347,7 +347,7 @@
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildController.cs",
-      "sha256": "815ffefc738fbf04c99061d31ea4446e579ed36ef778d6329bdd02ecae817e79"
+      "sha256": "d1f037cdd7ebbc544001a9b4e58972981a4e64730043e8cc5556f5fc6689b547"
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildController.cs.meta",
@@ -363,7 +363,7 @@
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildJobs.cs",
-      "sha256": "80cdea80d5bc622b51d5a3229ca7d29496f0341c42d7073dc46181b8779de767"
+      "sha256": "c8d06487ae1c2f3e4859515149d143843fc832ef2ce6b4d059c230a682463740"
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildJobs.cs.meta",
@@ -379,7 +379,7 @@
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildSettings.cs",
-      "sha256": "c897b678383d2e7525aafd7748547f69b489866dae324ed627ab747a9a09201c"
+      "sha256": "367c3806d495b70181da6d8de130548430c1dd60635ab12c8a9dfc6ddc812a73"
     },
     {
       "path": "Assets/Editor/BuildAutomator/BuildSettings.cs.meta",
@@ -427,7 +427,7 @@
     },
     {
       "path": "Assets/Editor/BuildAutomator/WebGLStudio.cs",
-      "sha256": "1f5f9d19c85866a798f299cc481fa92de4e7f24e6734dffcd7190ff6197dd1e8"
+      "sha256": "dbd336558908921e4641aaeb3c3e9363ee6992d9224a71eb859404bef7050855"
     },
     {
       "path": "Assets/Editor/BuildAutomator/WebGLStudio.cs.meta",
